@@ -1,0 +1,5 @@
+# Mounted by "name" (the npm package name), never a relative file path.
+# See references/distribution.md for how profiles stack these layers.
+- insert:
+    - id: dsh-my-tool
+      name: dsh-my-tool
