@@ -1,47 +1,45 @@
-# Multi-Check QA Audit & Verification Guide
+# Multi-Check QA Audit & Read-Through Verification Guide
 
-Load this module when auditing completed translations across a folder of `.csv` or script files, verifying zero censorship/softening, enforcing dynamic project glossary consistency, or running final pre-delivery checks in `dsh`.
+Load this module ONLY after all translatable rows have been written, when auditing completed translations across a folder of `.csv` or script files in `dsh`.
 
-## 1. Speed-First Rule: Run Bundled `scripts/qa_scan.py` First
+## 1. Two-Stage Audit Rule: Script Scan + Real Read-Through
 
-Never manually re-read hundreds of clean rows in context. Run the bundled generic scanner via `tools.pwsh`:
+Automated regex scans catch technical bugs fast, but they cannot catch awkward sentences, perspective flips (`my` vs. `your`), or subtle softening. Always run BOTH stages in a loop until 0 real issues remain:
 
+### Stage A: Automated Scan (`scripts/qa_scan.py`)
+Run via `tools.pwsh`:
 ```powershell
-python "<skill_base>\scripts\qa_scan.py" --data "<workspace>\data" --col 4 --glossary "<workspace>\_tl_work\glossary.json" --out "<workspace>\_tl_work\qa_flags.json"
+python "<skill_base>\scripts\qa_scan.py" --data "<workspace>\data" --col <N> --mt-cols 1 --glossary "<workspace>\_tl_work\glossary.json" --out "<workspace>\_tl_work\qa_flags.json" --check-all-rows
 ```
+The scanner automatically checks:
+- Empty cells on JP rows (and non-JP rows when `--check-all-rows` is set)
+- Stray `\r` bytes or literal `|n|` placeholders inside cell values
+- Leftover Japanese characters (kana, kanji, `【】`) and literal `\uXXXX` leaks
+- Inline tag balance (`[...]`, `\X[n]`, `{...}`, `%s`), emoji/heart counts, and embedded `\n` / `\t` counts
+- Censorship, refusals, asterisk censoring, clinical/euphemistic softening, spelling bugs (`cuming`, `cumed`)
+- Unlocalized romaji SFX (`shko-shko`, `rero-rero`, `funi-funi`, `pachu-pachu`, `piku-piku`, `nychi-nychi`, `gyuu`, `nn-v`, `paijiri`)
+- Em-dashes (`—`), AI prose slop, and long verbatim MT copies
+- Dynamic glossary consistency (accepting nested dict, flat dict, or list formats, with singular/plural tolerance) and cross-file duplicate-JP consistency
 
-The scanner uses zero hardcoded character names. It dynamically loads every entry in `_tl_work/glossary.json` (if present) and exports ONLY flagged rows to `_tl_work/qa_flags.json`.
+### Stage B: Real File Read-Through (`scripts/csv_batch.py read-chunk`)
+Never stop at `total_flags: 0` without reading the actual translated files in 30-40 row chunks:
+```powershell
+python "<skill_base>\scripts\csv_batch.py" --data "<workspace>\data" read-chunk "<rel_file>" --col <N> --offset 0 --limit 40
+```
+On each chunk, check `jp` vs. `en` directly for:
+1. **Hidden censorship or softening:** Softened `"finish"` / `"finished"` where the JP literally uses `イく` / `出す` in H-scenes, or literal `"This is bad"` for H-scene `やばい`.
+2. **Perspective & body-part flips:** Verify `"my"` vs. `"your"` and `"her"` vs. `"them"` against who is performing the action in that scene.
+3. **Allowed Japanese/romaji exception check:** Confirm zero leftover Japanese characters or unlocalized romaji SFX, EXCEPT intentional kept names, honorifics (`-san`, `-chan`, `-kun`, `-senpai`, `Onii-san`, `Onii-chan`), and explicitly locked project titles.
+4. **Awkward literal sentences:** Smooth out passive JP word order, weird metaphors, or clunky prepositions into natural spoken English.
 
-## 2. Five-Layer Multi-Check Audit Spec
+## 2. Smart False-Positive Triage
 
-Every finished project should pass all five checks:
+- Genuine in-character lines like `"I can't hold back"` (`我慢できない`) or `"I can't move"` (`力入らない`) are faithful translations, not AI refusals.
+- Compound-word boundaries (`処女膜` = `hymen` vs. `処女` = `virgin`) and intentional solo/group splits (`"Cum inside her"` vs. `"Cum inside them"`) are valid.
 
-1. **Check 1: Censorship, Refusals & Softening**
-   - Catches LLM refusal/meta leaks (`as an AI`, `I cannot translate`, `censored`, `Note:`, `TL:`), asterisk censoring (`f***`, `p***y`), and clinical/euphemistic softening (`private parts`, `intimate area`, `throbbing member`, `prime specimen`).
-   - **Smart false-positive triage:** Genuine in-character lines like `"I can't hold back"` (`我慢できない`) or `"I can't move"` (`力入らない`) are faithful translations, not refusals. Always verify against `col0`.
-2. **Check 2: Dynamic Glossary & Cross-File Consistency**
-   - Enforces every name, honorific, title, laugh, and recurring term recorded in `_tl_work/glossary.json`.
-   - Flags identical duplicate JP lines (`col0`) that received different EN translations across files, while allowing intentional context differences (for example, solo `"Cum inside her♥"` vs. multi-partner `"Cum inside them♥"`).
-   - Respects compound-word boundaries (such as `処女膜` = `hymen` vs. `処女` = `virgin`).
-3. **Check 3: Context, Perspective & Multi-Option Sanity**
-   - Spot-check player-action buttons and subjectless H-lines to confirm pronouns match the active speaker and listener count.
-   - Review `mt_verbatim_long` flags (lines >= 24 chars copied verbatim from an MT reference column) to ensure no stiff or hallucinated MT line slipped through unedited.
-4. **Check 4: Selective Humanizer & AI-Slop Check**
-   - Reviews `ai_slop` flags (`a hint of`, `a wave of`, `couldn't help but`, `let out a breath`, `ministrations`, `tapestry`) on prose lines and rewrites them into crisp spoken or literary English without softening NSFW.
-5. **Check 5: Technical & Formatting Integrity**
-   - Zero CSV parse errors, zero empty translatable cells, zero leftover JP characters (excluding intentional font-stack config lines), zero literal `\uXXXX` escapes.
-   - Exact inline tag balance (`[...]`, `\X[n]`, `{...}`, `%s`), exact emoji/heart count, and exact embedded newline (`\n`) and tab (`\t`) counts compared to `col0`.
+## 3. Fix, Re-Scan & Cleanup Loop
 
-## 3. Fast Two-Tier Fix Loop
-
-1. **Tier 1 (Deterministic global pass):** Fix uniform glossary/name drifts, unescape `\uXXXX`, restore dropped trailing `\n`, and strip stray meta prefixes across all files in one script run.
-2. **Tier 2 (Targeted contextual LLM fixes):** Pull ONLY remaining real flags in batches of 25-35 rows with 2-3 surrounding context lines, pick the strongest rewrite using the multi-option best-pick rules, and apply via `scripts/csv_batch.py apply`.
-
-## 4. Re-Scan, Cleanup & Concise Report
-
-1. Re-run `scripts/qa_scan.py` until **0 real issues** remain (with any remaining flags confirmed as documented false positives).
-2. Delete `<workspace>/_tl_work/` completely so zero temp scripts or JSON files remain.
-3. Output a compact report:
-   - Dynamic project glossary enforced
-   - Counts fixed per category (`Censorship/Softening | Consistency | Slang/AI-Slop | Tags/Emojis/Newlines | Leftover JP/Empty`)
-   - Final status (`PASS` / `FAIL`)
+1. Apply fixes in batches via `scripts/csv_batch.py apply --col <N>`.
+2. Re-run `scripts/qa_scan.py` and verify fixed rows until **0 real issues** remain across all CSV files.
+3. Delete `<workspace>/_tl_work/` completely.
+4. Output a compact final table: `File | Total Rows | Non-JP Copied | Improved | Audit Fixes | Status (PASS/FAIL)`.
